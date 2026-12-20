@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .config import SENSOR_COLUMNS, WINDOW_SIZE
+from .config import MIN_HISTORY, WINDOW_SIZE
 from .preprocess import sensor_columns_present
 
 
@@ -48,3 +48,16 @@ def get_feature_columns(df: pd.DataFrame) -> list[str]:
     excluded = {"unit_id", "cycle", "rul", "is_anomaly", "event_type", "source_dataset"}
     numeric_columns = df.select_dtypes(include=[np.number]).columns
     return [column for column in numeric_columns if column not in excluded]
+
+def full_history_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep rows with enough consecutive observations for every rolling feature."""
+    if df.empty:
+        raise ValueError("At least one engine history is required.")
+    ordered = df.sort_values(["unit_id", "cycle"])
+    gaps = ordered.groupby("unit_id")["cycle"].diff().dropna()
+    if not gaps.eq(1).all():
+        raise ValueError("Cycles must be unique and consecutive within each unit.")
+    ready = ordered.groupby("unit_id").cumcount() >= MIN_HISTORY - 1
+    if not ready.any():
+        raise ValueError(f"At least {MIN_HISTORY} consecutive readings are required.")
+    return build_time_series_features(ordered).loc[ready].copy()

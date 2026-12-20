@@ -32,11 +32,13 @@ def train_isolation_forest(train_df: pd.DataFrame, contamination: float = 0.12) 
 
 
 def anomaly_scores(model: Pipeline, df: pd.DataFrame, feature_columns: list[str]) -> np.ndarray:
-    raw = -model.named_steps["model"].score_samples(
+    """Return Isolation Forest scores with larger values indicating more anomalous rows.
+
+    Keep the native scale fixed across validation, test and requests.
+    """
+    return -model.named_steps["model"].score_samples(
         model.named_steps["preprocess"].transform(df[feature_columns])
     )
-    low, high = np.percentile(raw, [2, 98])
-    return np.clip((raw - low) / max(high - low, 1e-6), 0, 1)
 
 
 def save_baseline(model: Pipeline, feature_columns: list[str]) -> None:

@@ -12,6 +12,8 @@ FIGURE_DIR = OUTPUTS_DIR / "figures"
 
 RANDOM_STATE = 42
 WINDOW_SIZE = 30
+# The trend uses 30 differences, which require 31 readings.
+MIN_HISTORY = WINDOW_SIZE + 1
 ANOMALY_RUL_THRESHOLD = 30
 WARNING_RUL_THRESHOLD = 60
 
