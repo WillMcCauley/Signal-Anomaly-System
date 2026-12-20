@@ -12,16 +12,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
-from src.config import PROCESSED_DIR
-from src.inference import latest_alert_for_unit, load_artifacts
+from src.config import MIN_HISTORY, PROCESSED_DIR
+from src.inference import InvalidHistory, latest_alert_for_unit
 
 
 app = FastAPI(title="Signal Anomaly Detection and Decision Support API")
 
 
 class SensorReading(BaseModel):
-    unit_id: int = Field(..., examples=[1])
-    cycle: int = Field(..., examples=[215])
+    unit_id: int = Field(..., gt=0, examples=[1])
+    cycle: int = Field(..., gt=0, examples=[215])
     setting_1: float = 0.0
     setting_2: float = 0.0
     setting_3: float = 0.0
@@ -60,13 +60,22 @@ def sample_alert() -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Run training pipeline first to create processed data.")
     df = pd.read_csv(sample_path)
     unit_id = int(df["unit_id"].iloc[0])
-    return latest_alert_for_unit(df[df["unit_id"] == unit_id], load_artifacts()).__dict__
+    return _alert(df[df["unit_id"] == unit_id])
 
 
 @app.post("/predict")
 def predict(readings: list[SensorReading]) -> dict[str, Any]:
-    if not readings:
-        raise HTTPException(status_code=400, detail="Provide at least one reading for a single unit.")
+    """Score the latest cycle for one engine with a complete, consecutive history."""
+    if len(readings) < MIN_HISTORY:
+        raise HTTPException(status_code=422, detail=f"Provide at least {MIN_HISTORY} readings.")
     df = pd.DataFrame([reading.model_dump() for reading in readings])
-    alert = latest_alert_for_unit(df, load_artifacts())
-    return alert.__dict__
+    return _alert(df)
+
+
+def _alert(df: pd.DataFrame) -> dict[str, Any]:
+    try:
+        return latest_alert_for_unit(df).__dict__
+    except InvalidHistory as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (FileNotFoundError, RuntimeError) as error:
+        raise HTTPException(status_code=503, detail="Model unavailable. Run training first.") from error

@@ -17,10 +17,11 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
-from .config import METRICS_DIR, MODEL_DIR, PROCESSED_DIR, ensure_directories
+from .config import METRICS_DIR, MODEL_DIR, PROCESSED_DIR, PROJECT_ROOT, MIN_HISTORY, ensure_directories
 from .data_loader import load_dataset
 from .decision_support import explain_row
-from .features import build_time_series_features, get_feature_columns
+from .features import full_history_features, get_feature_columns
+from .inference import score_features
 from .preprocess import add_targets
 from .train_advanced import save_advanced, train_event_classifier, train_signal_importance_model
 from .train_baseline import anomaly_scores, save_baseline, train_isolation_forest
@@ -37,9 +38,9 @@ def tune_threshold(y_true: np.ndarray, scores: np.ndarray) -> tuple[float, float
 def evaluate_pipeline(prefer_nasa: bool = True) -> dict:
     ensure_directories()
     bundle = load_dataset(prefer_nasa=prefer_nasa)
-    train = build_time_series_features(add_targets(bundle.train))
-    validation = build_time_series_features(add_targets(bundle.validation))
-    test = build_time_series_features(add_targets(bundle.test))
+    train = full_history_features(add_targets(bundle.train))
+    validation = full_history_features(add_targets(bundle.validation))
+    test = full_history_features(add_targets(bundle.test))
 
     train.to_csv(PROCESSED_DIR / "train_features.csv", index=False)
     validation.to_csv(PROCESSED_DIR / "validation_features.csv", index=False)
@@ -48,19 +49,22 @@ def evaluate_pipeline(prefer_nasa: bool = True) -> dict:
     baseline, baseline_features = train_isolation_forest(train)
     validation_scores = anomaly_scores(baseline, validation, baseline_features)
     threshold, validation_f1 = tune_threshold(validation["is_anomaly"].to_numpy(), validation_scores)
-    test_scores = anomaly_scores(baseline, test, baseline_features)
-    baseline_predictions = (test_scores >= threshold).astype(int)
 
     save_baseline(baseline, baseline_features)
     advanced, advanced_features = train_event_classifier(train)
     save_advanced(advanced, advanced_features)
     importance_model = train_signal_importance_model(train, advanced_features)
 
-    event_predictions = advanced.predict(test[advanced_features])
-    probabilities = advanced.predict_proba(test[advanced_features])
-    class_order = list(advanced.named_steps["model"].classes_)
-    failure_indices = [idx for idx, name in enumerate(class_order) if name != "normal_operation"]
-    probability_failure = probabilities[:, failure_indices].sum(axis=1) if failure_indices else np.zeros(len(test))
+    context = {"threshold": threshold, "score_version": 2}
+    artifacts = {
+        "baseline": {"model": baseline, "feature_columns": baseline_features},
+        "advanced": {"model": advanced, "feature_columns": advanced_features},
+        "context": context,
+    }
+    test_with_scores = score_features(test, artifacts)
+    test_scores = test_with_scores["anomaly_score"].to_numpy()
+    baseline_predictions = test_with_scores["anomaly_detected"].astype(int)
+    event_predictions = test_with_scores["predicted_event_type"]
 
     labels = ["normal_operation", "degradation_warning", "critical_failure_risk"]
     precision, recall, f1, _ = precision_recall_fscore_support(
@@ -76,26 +80,12 @@ def evaluate_pipeline(prefer_nasa: bool = True) -> dict:
     baseline_medians = train[feature_columns].median().to_dict()
     baseline_stds = train[feature_columns].std().replace(0, 1).to_dict()
 
-    alert_rows = test.assign(anomaly_score=test_scores, probability_failure=probability_failure)
-    alert_rows = alert_rows.sort_values(["probability_failure", "anomaly_score"], ascending=False).head(8)
-    predictions_by_index = pd.Series(event_predictions, index=test.index)
-    alerts = []
-    for index, row in alert_rows.iterrows():
-        alerts.append(
-            explain_row(
-                row,
-                baseline_medians,
-                baseline_stds,
-                anomaly_score=float(row["anomaly_score"]),
-                probability_failure=float(row["probability_failure"]),
-                predicted_event_type=str(predictions_by_index.loc[index]),
-            ).__dict__
-        )
-
-    test_with_scores = test.copy()
-    test_with_scores["anomaly_score"] = test_scores
-    test_with_scores["predicted_event_type"] = event_predictions
-    test_with_scores["probability_failure"] = probability_failure
+    context.update(baseline_medians=baseline_medians, baseline_stds=baseline_stds)
+    alert_rows = test_with_scores.nlargest(8, ["critical_risk_probability", "anomaly_score"])
+    alerts = [
+        explain_row(row, baseline_medians, baseline_stds).__dict__
+        for _, row in alert_rows.iterrows()
+    ]
     test_with_scores.to_csv(PROCESSED_DIR / "test_scored.csv", index=False)
 
     importances = pd.DataFrame(
@@ -111,6 +101,7 @@ def evaluate_pipeline(prefer_nasa: bool = True) -> dict:
 
     metrics = {
         "dataset_source": bundle.source,
+        "minimum_history": MIN_HISTORY,
         "rows": {"train": len(train), "validation": len(validation), "test": len(test)},
         "baseline_isolation_forest": {
             "threshold": threshold,
@@ -132,20 +123,12 @@ def evaluate_pipeline(prefer_nasa: bool = True) -> dict:
             ),
         },
         "top_alert_examples": alerts,
-        "figures": figure_paths,
+        "figures": {k: str(Path(v).relative_to(PROJECT_ROOT)) for k, v in figure_paths.items()},
     }
 
     with (METRICS_DIR / "metrics.json").open("w", encoding="utf-8") as file:
         json.dump(metrics, file, indent=2)
-    joblib.dump(
-        {
-            "baseline_medians": baseline_medians,
-            "baseline_stds": baseline_stds,
-            "threshold": threshold,
-            "class_order": class_order,
-        },
-        MODEL_DIR / "decision_support_context.joblib",
-    )
+    joblib.dump(context, MODEL_DIR / "decision_support_context.joblib")
     return metrics
 
 

@@ -1,170 +1,86 @@
-# Signal Anomaly Detection and Decision Support System
+# Turbofan sensor anomaly detection
 
-An end-to-end AI system for noisy multivariate sensor streams. The project frames turbofan engine monitoring as an operational signal problem: ingest sensor time series, engineer rolling and spectral features, detect anomalies, classify likely degradation states, and translate model output into clear alert recommendations.
+This theoretical Python study asks whether rolling statistics and spectral energy can help identify unusual sensor readings as a simulated turbofan engine approaches the end of its useful life. The example uses synthetic data. It has no field validation, and its example actions are for demonstration only.
 
-This is designed as a portfolio-grade project for the narrative:
+## Quick start
 
-```text
-mission-critical signal environments -> AI for noisy data -> robust decision support
-```
-
-## Why It Matters
-
-Real monitoring systems do not just need an anomaly score. Operators need to know what changed, how severe the risk is, and what to do next. This project emphasizes that bridge from model output to decision support, which makes it relevant to sonar, industrial monitoring, aerospace systems, predictive maintenance, and other high-noise technical environments.
-
-## Dataset
-
-Primary target dataset: NASA C-MAPSS turbofan engine degradation data.
-
-The pipeline automatically uses NASA `train_FD001.txt` if it exists in `data/raw/`. If that file is not present, it uses a deterministic synthetic turbofan-style dataset so the full system remains runnable for demos, tests, and portfolio screenshots.
-
-Download helper:
+Run these commands from the repository root in a Python 3.12 environment.
 
 ```bash
-cd signal_anomaly_detection
-python scripts/download_nasa_cmapps.py
-```
-
-Then train with the real raw file:
-
-```bash
-python -m src.evaluate
-```
-
-Run the reproducible demo data path:
-
-```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 python -m src.evaluate --synthetic
+python -m unittest discover -v
+python -m src.inference
 ```
 
-## Architecture
+On Windows, activate the environment with `.venv\Scripts\activate`. Eight regression tests use small models trained in memory. Two additional tests run when trained artifacts are available. They compare saved predictions, full batches, individual engines and API responses. The evaluation command creates local data and model files and refreshes the example [metrics](outputs/metrics/metrics.json) and [figures](outputs/figures).
 
-```text
-data/raw -> data_loader -> preprocessing -> feature engineering
-                                      -> baseline anomaly detector
-                                      -> advanced event classifier
-                                      -> decision support layer
-                                      -> API / dashboard / figures
-```
-
-Core modules:
-
-- `src/data_loader.py`: NASA C-MAPSS loader plus synthetic turbofan generator.
-- `src/preprocess.py`: target construction, missing-value handling, normalization.
-- `src/features.py`: rolling mean, rolling standard deviation, deltas, trend, and spectral energy features.
-- `src/train_baseline.py`: Isolation Forest anomaly detector.
-- `src/train_advanced.py`: gradient-boosted event classifier and random forest signal-importance model.
-- `src/decision_support.py`: severity labels, likely issue type, contributing signals, and recommended actions.
-- `src/evaluate.py`: full training, threshold tuning, metrics, saved artifacts, and plots.
-- `src/inference.py`: reusable scoring functions for API/dashboard workflows.
-- `app/main.py`: FastAPI service.
-- `app/dashboard.py`: Streamlit decision-support dashboard.
-
-## Modeling Approach
-
-The project compares two model layers:
-
-1. **Baseline anomaly model**
-   - Isolation Forest
-   - Uses engineered time-series features
-   - Threshold tuned on validation F1
-   - Evaluated with precision, recall, F1, ROC-AUC, PR-AUC, and false positive rate
-
-2. **Advanced event model**
-   - Histogram gradient boosting classifier
-   - Predicts:
-     - `normal_operation`
-     - `degradation_warning`
-     - `critical_failure_risk`
-   - Uses remaining useful life windows to create operational labels
-   - Evaluated with macro F1 and class-level precision/recall
-
-## Decision Support Layer
-
-Each alert includes:
-
-- anomaly score
-- failure probability
-- predicted event type
-- severity: `low`, `medium`, `high`, or `critical`
-- contributing signals based on deviation from healthy baseline behavior
-- recommended action:
-  - continue routine monitoring
-  - monitor closely and compare against recent trend
-  - inspect during next maintenance window
-  - escalate and inspect immediately
-
-Example output:
-
-```json
-{
-  "severity": "critical",
-  "recommended_action": "escalate and inspect immediately",
-  "predicted_event_type": "critical_failure_risk",
-  "contributing_signals": ["sensor_2_roll_mean", "sensor_11_trend", "sensor_4_delta"]
-}
-```
-
-## Evaluation Outputs
-
-Running `python -m src.evaluate --synthetic` creates:
-
-- `outputs/metrics/metrics.json`
-- `outputs/metrics/feature_importance.csv`
-- `outputs/figures/unit_<id>_signal_alerts.svg`
-- `outputs/figures/event_confusion_matrix.svg`
-- `outputs/figures/feature_importance.svg`
-- trained models in `outputs/models/`
-- processed data in `data/processed/`
-
-The evaluation includes:
-
-- validation threshold tuning
-- anomaly precision/recall/F1
-- ROC-AUC and PR-AUC
-- false positive rate
-- event classification macro F1
-- confusion matrix
-- top alert examples with explanations
-
-## API Demo
-
-Train first:
+To run the interactive demo after training, use separate terminals in the same environment.
 
 ```bash
-python -m src.evaluate --synthetic
+python -m streamlit run app/dashboard.py
+python -m uvicorn app.main:app --reload
 ```
 
-Start the API:
+The dashboard lets you inspect a simulated engine's sensor history and anomaly scores. The API exposes [interactive documentation](http://127.0.0.1:8000/docs), a [health check](http://127.0.0.1:8000/health) and a [sample alert](http://127.0.0.1:8000/sample-alert).
 
-```bash
-uvicorn app.main:app --reload
+## What changed in the scoring update
+
+- **Stable scores.** Evaluation, the dashboard and the API use the same negated Isolation Forest score. A reading's score no longer depends on percentiles from other engines or future observations. Larger scores indicate more unusual readings. The score is not a probability.
+- **Separate event probabilities.** The API replaces `probability_failure` with `critical_risk_probability` and `warning_probability`. These are model estimates for two distinct remaining-life ranges. They are not calibrated field failure rates.
+- **Consistent history.** Each prediction requires 31 consecutive readings from one engine. A window of 30 first differences requires 31 samples. Training and evaluation omit each engine's first 30 cycles.
+- **Model compatibility.** Run `python -m src.evaluate --synthetic` after upgrading. The previous model files used a different score scale and threshold.
+
+## Experiment
+
+The default demo generates 90 synthetic engines with 21 sensor channels and three operating settings. Engines are split into 58 training, 13 validation and 19 test units. No engine appears in multiple splits. For an optional second simulation dataset, place NASA C-MAPSS `train_FD001.txt` in `data/raw/` and run `python -m src.evaluate`. Without that file the loader uses synthetic data. Check `dataset_source` in the metrics before comparing runs.
+
+Each feature vector contains current settings and sensor values, changes, rolling means and standard deviations, mean differences, and a spectral energy feature for each of the first five channels. The spectral feature sums squared non-DC real FFT magnitudes of the centered window and divides by the window length. Remaining life, cycle number, engine ID and labels are excluded from model inputs.
+
+An Isolation Forest scores each window. The anomaly label is a proxy for the final 30 cycles of remaining life, including zero. The validation split sets the threshold that maximizes F1. The same threshold determines `anomaly_detected` on the test split and at inference time.
+
+A histogram gradient boosting classifier estimates three mutually exclusive events.
+
+| Event | Remaining life | Demo severity |
+| --- | --- | --- |
+| Normal operation | More than 60 cycles | Low, or medium if the anomaly threshold is reached |
+| Degradation warning | 31 to 60 cycles | High |
+| Critical risk | 0 to 30 cycles | Critical |
+
+The alert lists the largest standardized deviations from training medians. These are descriptive clues, not causal explanations. The separate random forest produces global feature importances for the anomaly proxy.
+
+## Synthetic benchmark
+
+The checked-in run used Python 3.12, NumPy 2.5.5, pandas 3.1.2 and scikit-learn 1.10.0. It scored 3,106 held-out windows after excluding incomplete histories. The earlier benchmark included those windows, so its scores are not directly comparable.
+
+| Measure | Test result |
+| --- | ---: |
+| Anomaly ROC-AUC | 0.9415 |
+| Anomaly F1 | 0.7398 |
+| Precision | 0.7726 |
+| Recall | 0.7097 |
+| False positive rate | 0.0489 |
+| Event classification macro F1 | 0.8230 |
+
+The model detected 52.8% of degradation warnings. That class remains harder to recognize than normal operation or critical risk. The benchmark measures agreement with simulated remaining-life labels, not performance on live equipment or sonar data.
+
+## Scoring a history
+
+Send a JSON array to `POST /predict`. Each reading needs a positive integer `unit_id`, a positive integer `cycle` and numeric fields `sensor_1` through `sensor_21`. The three optional operating settings default to zero. The API sorts by cycle and scores the latest complete window. Short histories, mixed units, repeated or missing cycles and nonfinite measurements return HTTP 422.
+
+With the API running, this example scores the first 31 readings from one held-out engine.
+
+```python
+import httpx
+import pandas as pd
+from src.config import MIN_HISTORY, NASA_COLUMNS
+
+data = pd.read_csv("data/processed/test.csv")
+engine = data[data.unit_id == data.unit_id.iloc[0]].sort_values("cycle")
+readings = engine[NASA_COLUMNS].head(MIN_HISTORY).to_dict("records")
+response = httpx.post("http://127.0.0.1:8000/predict", json=readings)
+response.raise_for_status()
+print(response.json())
 ```
-
-Open:
-
-- `http://127.0.0.1:8000/health`
-- `http://127.0.0.1:8000/sample-alert`
-- `http://127.0.0.1:8000/docs`
-
-## Dashboard Demo
-
-```bash
-streamlit run app/dashboard.py
-```
-
-The dashboard shows a selected unit's signal trajectory, anomaly score, current severity, recommended action, and explanation.
-
-## Suggested Resume Bullets
-
-- Designed and developed an AI-based anomaly detection and decision-support system for noisy multivariate time-series data, combining feature engineering, anomaly scoring, and alert interpretation for operational monitoring.
-- Trained and evaluated baseline Isolation Forest and advanced gradient-boosted classification models on turbofan-style sensor data, comparing precision, recall, F1, ROC-AUC, PR-AUC, and false positive rate.
-- Built an interpretable alert workflow with severity scoring, signal-level explanations, and recommended next actions, translating raw model output into operationally useful decisions.
-
-## Future Improvements
-
-- Add a PyTorch LSTM or temporal convolutional autoencoder for sequence reconstruction.
-- Add SHAP explanations for classifier-level interpretability.
-- Package Docker deployment for API and dashboard.
-- Add streaming inference with stateful rolling windows.
-- Extend the data layer to audio/spectral sonar-like signals for a stronger signal-processing bridge.
